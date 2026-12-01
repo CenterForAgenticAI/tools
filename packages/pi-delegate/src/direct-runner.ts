@@ -98,7 +98,7 @@ import {
 import type { ResolvedBridge } from "./intercom-bridge.js";
 import { DEFAULT_DIRECT_WORKER_SILENCE_TIMEOUT_MS } from "./config.js";
 import { admitLeafWorker, installLiveWorkerSessionGate } from "./live-worker-admission.js";
-import type { LiveWorkerLease } from "./live-worker-cap.js";
+import type { AcquireLiveWorkerSlotOptions, LiveWorkerLease } from "./live-worker-cap.js";
 import {
 	DEFAULT_WIND_DOWN_GRACE_MS,
 	isHardCancelEnabled,
@@ -388,6 +388,8 @@ export interface DirectContext {
 	directExtensionToolDeadlineScheduler?: DirectExtensionToolDeadlineScheduler;
 	/** Optional shared clock for the direct run's wall-clock and silence deadlines. */
 	directDeadlineClock?: WorkerChannelClock;
+	/** Track this worker in the awaiting direct caller's silence timer. */
+	startAwaitedChild?: NestedDelegateCallerPolicy["startAwaitedChild"];
 	/** Deterministic full-jitter source for the one credential lock retry. */
 	credentialRetryRandom?: () => number;
 	/** Live-state hooks (same shapes as ForkContext). */
@@ -503,6 +505,7 @@ interface DirectWorkerLifecycle {
 	releaseAttemptScratchLease?: () => void;
 	/** Installed only while the logical run owns its activity-based deadline. */
 	onActivity?: (lastActivityAt: number) => void;
+	onSlotWaitChange?: AcquireLiveWorkerSlotOptions["onSlotWaitChange"];
 	/** Live leaf-worker slot (#633), held across model attempts and released after teardown. */
 	liveWorkerLease?: LiveWorkerLease;
 	/** Set once admission ran, so a coordinator is not re-checked on every attempt. */
@@ -642,6 +645,8 @@ export async function runDirectWorker(
 	const workerContext = dctx.sessionRefs ? dctx : { ...dctx, sessionRefs };
 	let releaseLogicalScratchLease: (() => void) | undefined;
 	const admittedReaders: OpenWorkerArtifact[] = [];
+	const awaitedChild = dctx.startAwaitedChild?.();
+	lifecycle.onSlotWaitChange = awaitedChild?.onSlotWaitChange;
 	try {
 		// Artifact producers allocate a private v2 scratch/output attempt inside the
 		// inner retry loop. Artifact-free workers retain the lightweight private
@@ -770,9 +775,13 @@ export async function runDirectWorker(
 				} finally {
 					// After session disposal on every path, so a queued run starts only
 					// once this worker is gone.
-					lifecycle.liveWorkerLease?.release();
-					await Promise.allSettled(admittedReaders.map((entry) => entry.release()));
-					actorActivity?.dispose();
+					try {
+						lifecycle.liveWorkerLease?.release();
+						await Promise.allSettled(admittedReaders.map((entry) => entry.release()));
+						actorActivity?.dispose();
+					} finally {
+						awaitedChild?.finish();
+					}
 				}
 			}
 		}
@@ -857,6 +866,8 @@ async function runDirectWorkerInner(
 	let absoluteDeadlineAtMs: number | undefined;
 	let lastActivityAt = 0;
 	let awaitingEscalations = 0;
+	const awaitedChildren = new Set<{ queued: boolean }>();
+	let allAwaitedChildrenQueued = false;
 	let activeWindDownReason: "heartbeat" | "wall-clock" | undefined;
 	let wallClockWindDownHandled = false;
 	let cancellationSource: "caller" | "timeout" | "heartbeat" | undefined;
@@ -1047,6 +1058,19 @@ async function runDirectWorkerInner(
 	const silenceGraceMs = req.timeoutPolicy?.windDownGraceMs ?? DEFAULT_WIND_DOWN_GRACE_MS;
 	const silenceGuardEnabled = recordActorActivity !== undefined;
 
+	function shouldCheckSilence(): boolean {
+		return silenceGuardEnabled && awaitingEscalations === 0 && !allAwaitedChildrenQueued && lastActivityAt > 0;
+	}
+
+	function updateChildSlotWait(): void {
+		// A queued sibling must not hide an active child's silence.
+		const allQueued = awaitedChildren.size > 0 && [...awaitedChildren].every((child) => child.queued);
+		if (allQueued === allAwaitedChildrenQueued) return;
+		allAwaitedChildrenQueued = allQueued;
+		observeActivity(deadlineClock.now());
+		lifecycle.onSlotWaitChange?.(allQueued);
+	}
+
 	function scheduleNextDeadline(): void {
 		if (workerConcluded || !deadlineLifecycleArmed || graceTimerScheduled) return;
 		if (budgetTimerScheduled) {
@@ -1058,7 +1082,7 @@ async function runDirectWorkerInner(
 		if (absoluteDeadlineAtMs !== undefined && !wallClockWindDownHandled) {
 			deadlines.push(absoluteDeadlineAtMs);
 		}
-		if (silenceGuardEnabled && awaitingEscalations === 0 && lastActivityAt > 0) {
+		if (shouldCheckSilence()) {
 			deadlines.push(lastActivityAt + DEFAULT_DIRECT_WORKER_SILENCE_TIMEOUT_MS);
 		}
 		if (deadlines.length === 0) return;
@@ -1135,9 +1159,7 @@ async function runDirectWorkerInner(
 			return;
 		}
 		if (
-			silenceGuardEnabled &&
-			awaitingEscalations === 0 &&
-			lastActivityAt > 0 &&
+			shouldCheckSilence() &&
 			actorActivitySilenceMs(lastActivityAt, now) >= DEFAULT_DIRECT_WORKER_SILENCE_TIMEOUT_MS
 		) {
 			beginWindDown("heartbeat");
@@ -1582,6 +1604,7 @@ async function runDirectWorkerInner(
 				forkName: dctx.forkName ?? req.name,
 				label: `direct worker "${req.name}"`,
 				now: () => deadlineClock.now(),
+				onSlotWaitChange: lifecycle.onSlotWaitChange,
 				credentialRetryBudget,
 				abortGraceMs: silenceGraceMs,
 			});
@@ -1620,6 +1643,23 @@ async function runDirectWorkerInner(
 			);
 		}
 		const nestedDelegatePolicy = nestedDelegatePolicyForAgent(req.agent, writeConfinement);
+		if (nestedDelegatePolicy.allowNestedDelegate) {
+			nestedDelegatePolicy.startAwaitedChild = () => {
+				const child = { queued: false };
+				awaitedChildren.add(child);
+				updateChildSlotWait();
+				return {
+					onSlotWaitChange: (waiting) => {
+						child.queued = waiting;
+						updateChildSlotWait();
+					},
+					finish: () => {
+						awaitedChildren.delete(child);
+						updateChildSlotWait();
+					},
+				};
+			};
+		}
 		lifecycle.nestedDelegatePolicy = nestedDelegatePolicy;
 		const workerSettingsManager = createIsolatedWorkerSettingsManager(dctx.cwd, dctx.agentDir);
 		const preparedResources = await prepareWorkerSessionResources(

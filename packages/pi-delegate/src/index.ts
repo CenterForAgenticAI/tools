@@ -86,9 +86,13 @@ import {
 	scanPendingWakes,
 	getLiveWakeSink,
 	getLiveWakeSinkOwnerSessionId,
+	journalCompletionWake,
+	noteAppendedCompletionWake,
 	notifyCompletion as notifyCompletionViaPendingWakes,
 	notifyForkFailed,
+	removePendingWake,
 	setLiveWakeSink,
+	settleAppendedCompletionWakes,
 	runFailureReasonFor,
 	getProcessNonce,
 	type EscalationPendingMessage,
@@ -1516,7 +1520,7 @@ export type { NotifyCompletionInput, NotifyCompletionSink } from "./pending-wake
 export function notifyCompletion(
 	sink: NotifyCompletionSink,
 	input: NotifyCompletionInput,
-	opts?: { agentDir?: string; ownerSessionId?: string },
+	opts?: { agentDir?: string; ownerSessionId?: string; journaled?: boolean },
 ): void {
 	// The guard/redelivery implementation lives in pending-wakes.ts so unit tests
 	// can exercise the delivery discipline without importing the full extension
@@ -1533,11 +1537,9 @@ export function notifyCompletion(
  * parent process. This wrapper is the outermost containment: the error is
  * still surfaced (file-routed diagnostics, warn level — not masked), the
  * process survives, and the run's result is already persisted by
- * `completeRun` (which runs before the wake at every site), so the degraded
- * behavior is "wake dropped, result retrievable via delegate_result(runId)"
- * (and for the stale-ctx class specifically, issue #2's live-sink retry /
- * pending-wake redelivery inside notifyCompletion fires before containment
- * is ever reached).
+ * `completeRun` (which runs before the wake at every site). The journaled
+ * pending wake stays for redelivery at `session_start` or turn end; without
+ * one, the result stays retrievable via delegate_result(runId).
  */
 export function containDispatchTail(runId: string, label: string, fn: () => void): void {
 	try {
@@ -2716,7 +2718,10 @@ export async function executeChainShape(args: ExecuteChainShapeArgs): Promise<{
 
 	if (args.sync) {
 		try {
-			const out = await executeChain(sharedArgs);
+			const out = await executeChain({
+				...sharedArgs,
+				startAwaitedChild: nestedDelegatePolicyForApi(pi)?.startAwaitedChild,
+			});
 			// Synthesise a finalResult array for the registry by flattening
 			// every step's results in chronological order.
 			const flat = out.steps.flatMap((s) => s.results);
@@ -2747,8 +2752,8 @@ export async function executeChainShape(args: ExecuteChainShapeArgs): Promise<{
 		.then((out) =>
 			containDispatchTail(runId, "chain", () => {
 				const flat = out.steps.flatMap((s) => s.results);
-				if (!completeRunWithEscalationCleanup(runState, flat)) return;
-				notifyCompletion(
+				completeDispatchedRun(
+					runState,
 					wakeSink,
 					{
 						runId,
@@ -2765,8 +2770,8 @@ export async function executeChainShape(args: ExecuteChainShapeArgs): Promise<{
 			containDispatchTail(runId, "chain", () => {
 				const message = boundedErrorMessage(err);
 				logDelegateDiagnostic(`chain dispatch runId=${diagnosticIdentityText(runId)} failed: ${diagnosticErrorText(err)}`, { agentDir: args.agentDir });
-				if (!completeRunWithEscalationCleanup(runState, [])) return;
-				notifyCompletion(
+				completeDispatchedRun(
+					runState,
 					wakeSink,
 					{
 						runId,
@@ -3189,7 +3194,11 @@ export async function executeDirectShape(args: ExecuteDirectShapeArgs): Promise<
 			});
 		};
 		try {
-			const pumped = await pumpDirectWorkers({ ...sharedPumpArgs, onStreamUpdate: emit });
+			const pumped = await pumpDirectWorkers({
+				...sharedPumpArgs,
+				onStreamUpdate: emit,
+				startAwaitedChild: nestedDelegatePolicyForApi(pi)?.startAwaitedChild,
+			});
 			// #287: a run that received the wall-clock wrap-up reports steered=true
 			// whether it then finished inside grace or was hard-cancelled after it.
 			applyWindDownSteered(pumped.finalResults, windDownSteeredTasks);
@@ -3225,8 +3234,8 @@ export async function executeDirectShape(args: ExecuteDirectShapeArgs): Promise<
 		.then((result) =>
 			containDispatchTail(runId, "direct", () => {
 				applyWindDownSteered(result.finalResults, windDownSteeredTasks);
-				if (!completeRunWithEscalationCleanup(runState, result.finalResults)) return;
-				notifyCompletion(
+				completeDispatchedRun(
+					runState,
 					wakeSink,
 					{
 						runId,
@@ -3243,8 +3252,8 @@ export async function executeDirectShape(args: ExecuteDirectShapeArgs): Promise<
 			containDispatchTail(runId, "direct", () => {
 				const message = boundedErrorMessage(err);
 				logDelegateDiagnostic(`direct dispatch runId=${diagnosticIdentityText(runId)} failed: ${diagnosticErrorText(err)}`, { agentDir: directAgentDir });
-				if (!completeRunWithEscalationCleanup(runState, [])) return;
-				notifyCompletion(
+				completeDispatchedRun(
+					runState,
 					wakeSink,
 					{
 						runId,
@@ -3420,17 +3429,48 @@ function effectiveAgentsFor(
  * different rootRunId and must not purge their root's sibling escalations.
  */
 function completeRunWithEscalationCleanup(run: DelegateDispatchState, finalResult: RunResult[]): boolean {
+	if (!completeRun(run, finalResult)) return false;
+	cleanupRootRunEscalations(run);
+	return true;
+}
+
+function cleanupRootRunEscalations(run: DelegateDispatchState): void {
 	const { runId } = run;
 	const rootRunId = run.rootRunId ?? runId;
-	const completed = completeRun(run, finalResult);
-	if (!completed) return false;
-	if (rootRunId !== runId) return true;
+	if (rootRunId !== runId) return;
 	cleanupEscalationsForRun({
 		agentDir: getAgentDir(),
 		rootRunId,
 		reason: "Escalation cancelled because the root delegate run terminated.",
 	});
-	return true;
+}
+
+/**
+ * Complete a background run and send its wake, journaled before `completedAt`
+ * is persisted. A `completeRun` that throws withholds the completion, so its
+ * journaled wake is dropped too.
+ */
+export function completeDispatchedRun(
+	run: DelegateDispatchState,
+	sink: NotifyCompletionSink,
+	input: NotifyCompletionInput,
+	opts: { agentDir?: string; ownerSessionId?: string },
+): void {
+	const { agentDir } = opts;
+	let journaled = false;
+	let completed: boolean;
+	try {
+		completed = completeRun(run, input.finalResults, () => {
+			journaled = agentDir !== undefined &&
+				journalCompletionWake(agentDir, input, { ownerSessionId: opts.ownerSessionId });
+		});
+	} catch (error) {
+		if (journaled && agentDir !== undefined) removePendingWake(agentDir, input.runId);
+		throw error;
+	}
+	if (!completed) return;
+	cleanupRootRunEscalations(run);
+	notifyCompletion(sink, input, { ...opts, journaled });
 }
 
 export default function (pi: ExtensionAPI) {
@@ -5497,8 +5537,8 @@ export default function (pi: ExtensionAPI) {
 				containDispatchTail(runId, "supervised", () => {
 					applyResolvedTimeoutMetadata(result.finalResults, resolvedReqs, timeoutDeadlines);
 					applyWindDownSteered(result.finalResults, windDownSteeredRuns);
-					if (!completeRunWithEscalationCleanup(runState, result.finalResults)) return;
-					notifyCompletion(
+					completeDispatchedRun(
+						runState,
 						wakeSink,
 						{
 							runId,
@@ -5515,8 +5555,8 @@ export default function (pi: ExtensionAPI) {
 				containDispatchTail(runId, "supervised", () => {
 					const message = boundedErrorMessage(err);
 					logDelegateDiagnostic(`dispatch runId=${diagnosticIdentityText(runId)} failed: ${diagnosticErrorText(err)}`, { agentDir: getAgentDir() });
-					if (!completeRunWithEscalationCleanup(runState, [])) return;
-					notifyCompletion(
+					completeDispatchedRun(
+						runState,
 						wakeSink,
 						{
 							runId,
@@ -7472,7 +7512,15 @@ export default function (pi: ExtensionAPI) {
 				!completionResultWasRead(record.runId, ownerSessionId);
 		}),
 	}));
+	// A sent completion wake keeps its pending-wake carrier until pi persists it.
+	pi.on("message_end", (event, ctx) => {
+		noteAppendedCompletionWake(exactSessionId(ctx) ?? "", event.message);
+	});
+	pi.on("message_start", (_event, ctx) => {
+		settleAppendedCompletionWakes(getAgentDir(), exactSessionId(ctx) ?? "");
+	});
 	pi.on("agent_end", (_event, ctx) => {
+		settleAppendedCompletionWakes(getAgentDir(), exactSessionId(ctx) ?? "");
 		if (ctx.signal?.aborted || ctx.hasPendingMessages()) return;
 		deliverPendingDispatchWakes(bindWakeSinkToCurrentContext(pi), getAgentDir(), {
 			currentSessionId: exactSessionId(ctx), atTurnBoundary: true,

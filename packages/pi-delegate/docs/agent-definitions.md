@@ -27,7 +27,8 @@ Standard pi-subagents fields:
 - `thinking` (`off` | `minimal` | `low` | `medium` | `high` | `xhigh`)
 - `thinkingMin` / `thinkingMax` (optional session-local adaptive-thinking
   bounds from the same level domain; a declared `thinking` must lie within the
-  effective range)
+  effective range; the worker must load a `set_thinking_effort` provider, see
+  below)
 - `systemPromptMode` (`append` | `replace`; default `replace`)
 - `inheritProjectContext` (default `false`)
 - `inheritSkills` (default `false`)
@@ -206,9 +207,11 @@ extension. An explicit allowlist that is empty, malformed, or reduced to no
 usable tools fails before session/model construction rather than silently
 widening to Pi's default tool surface.
 
-Bounds are durable agent policy, but remain dormant when no adaptive-thinking
-provider is loaded. If a loaded extension registers `set_thinking_effort` for a
-bounded worker, it must acknowledge pi-delegate's session-local policy protocol
+Bounds need exactly one loaded extension that registers `set_thinking_effort`.
+A bounded worker with no such provider fails before model work, because nothing
+could apply the bounds. Load the provider (`extensions` or `extensionInclude`)
+and grant its tool, or remove `thinkingMin`/`thinkingMax`. The provider must
+acknowledge pi-delegate's session-local policy protocol
 v1 (`pi-delegate:adaptive-thinking-policy` →
 `adaptive-thinking:pi-delegate-policy-accepted`); an older or ambiguous provider
 fails before model work instead of silently applying global bounds. Detached

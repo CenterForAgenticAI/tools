@@ -56,12 +56,10 @@ function readPolicy(): ParsedDetachedPolicy | undefined {
 		rawRequirements !== undefined &&
 		(typeof rawRequirements !== "object" ||
 			rawRequirements === null ||
-			typeof rawRequirements.requireProvider !== "boolean" ||
-			typeof rawRequirements.requireTool !== "boolean" ||
-			(rawRequirements.requireTool && !rawRequirements.requireProvider))
+			typeof rawRequirements.requireTool !== "boolean")
 	) {
 		throw new Error(
-			`Invalid ${DETACHED_THINKING_POLICY_ENV} payload: detachedRequirements must contain boolean requireProvider/requireTool and a required tool requires its provider`,
+			`Invalid ${DETACHED_THINKING_POLICY_ENV} payload: detachedRequirements must contain boolean requireTool`,
 		);
 	}
 	return {
@@ -73,7 +71,7 @@ function readPolicy(): ParsedDetachedPolicy | undefined {
 			...(normalized.thinkingMin ? { minLevel: normalized.thinkingMin } : {}),
 			...(normalized.thinkingMax ? { maxLevel: normalized.thinkingMax } : {}),
 		},
-		requirements: rawRequirements ?? { requireProvider: false, requireTool: false },
+		requirements: rawRequirements ?? { requireTool: false },
 	};
 }
 
@@ -107,7 +105,6 @@ export default function thinkingPolicyBridge(pi: ExtensionAPI): void {
 	const expectedToolName = requirements.expectedToolName ?? "set_thinking_effort";
 	const verifyCompatibility = (): void => {
 		if (
-			requirements.requireProvider &&
 			!acknowledgements.some((ack) =>
 				matchesCanonicalAck(ack, policy.policyId, expectedProviderIdentities),
 			)

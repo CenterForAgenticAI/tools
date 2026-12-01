@@ -509,6 +509,7 @@ export async function pumpDirectWorkers(args: {
 	/** Optional shared worker scratch root for the chain's private per-run scratch. Declared artifacts use the per-worktree artifact workspace, not this root. */
 	scratchRoot?: string;
 	onStreamUpdate?: (results: RunResult[]) => void;
+	startAwaitedChild?: DirectContext["startAwaitedChild"];
 	onForkRuntimeUpdate?: (forkName: string, patch: Partial<RunLiveState>) => void;
 	onForkFailure?: (
 		forkName: string,
@@ -634,6 +635,7 @@ export async function pumpDirectWorkers(args: {
 					: {}),
 				originatorEscalationConfig: args.originatorEscalationConfig,
 				signal: args.taskSignals?.[task.name] ?? args.signal,
+				startAwaitedChild: args.startAwaitedChild,
 				runId: args.runId,
 				forkName: task.name,
 				getFailureRecovery: resolveFailureRecovery,

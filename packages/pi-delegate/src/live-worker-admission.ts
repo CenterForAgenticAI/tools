@@ -10,6 +10,7 @@ import {
 	liveWorkerCapSnapshot,
 	LIVE_WORKER_QUEUED_ABORT_MESSAGE,
 	LiveWorkerSlotAbortedError,
+	type AcquireLiveWorkerSlotOptions,
 	type LiveWorkerLease,
 } from "./live-worker-cap.js";
 import type { CredentialRetryBudget } from "./refusal.js";
@@ -40,6 +41,7 @@ export interface LeafWorkerAdmission {
 	/** Human label for the one queued diagnostic. */
 	label: string;
 	now: () => number;
+	onSlotWaitChange?: AcquireLiveWorkerSlotOptions["onSlotWaitChange"];
 	/** Shifted by the queued time so the credential retry window starts at admission. */
 	credentialRetryBudget?: CredentialRetryBudget;
 	/**
@@ -83,6 +85,7 @@ export async function admitLeafWorker(admission: LeafWorkerAdmission): Promise<L
 		runId: admission.runId,
 		forkName: admission.forkName,
 		now: admission.now,
+		onSlotWaitChange: admission.onSlotWaitChange,
 		onQueued: (position) => {
 			if (logged) return;
 			logged = true;

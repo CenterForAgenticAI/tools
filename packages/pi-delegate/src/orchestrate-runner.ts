@@ -2162,9 +2162,6 @@ export async function runOrchestrateChild(
 			? [...new Set([...requestedToolNames, ...widenedTaskToolNames])]
 			: requestedToolNames;
 		const thinkingPolicyContext = preparedResources?.thinkingPolicyContext;
-		const providerPresent = thinkingPolicyContext?.assertCompatible(
-			preparedResources!.loader.getExtensions(),
-		) ?? false;
 		const adaptiveProvider = thinkingPolicyContext
 			? preparedResources!.loader
 					.getExtensions()
@@ -2259,9 +2256,8 @@ export async function runOrchestrateChild(
 				: undefined;
 			thinkingPolicyRequirements = thinkingPolicyContext
 				? {
-					requireProvider: providerPresent,
-					requireTool: providerPresent && selectedThinkingTool,
-					...(providerPresent && adaptiveProvider
+					requireTool: selectedThinkingTool,
+					...(adaptiveProvider
 						? {
 							expectedProviderIdentities: [
 								...new Set([

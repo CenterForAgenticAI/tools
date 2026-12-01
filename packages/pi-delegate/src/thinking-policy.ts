@@ -30,7 +30,6 @@ export interface SessionThinkingPolicy {
 
 /** Parent-preflight facts the authoritative detached Pi child must reverify. */
 export interface DetachedThinkingPolicyRequirements {
-	requireProvider: boolean;
 	requireTool: boolean;
 	/** All stable aliases for the provider selected during parent preflight. */
 	expectedProviderIdentities?: string[];
@@ -52,8 +51,8 @@ export interface WorkerThinkingPolicyContext {
 	policy: SessionThinkingPolicy;
 	eventBus: EventBusController;
 	extensionFactory: ExtensionFactory;
-	/** Validate the loaded provider and return whether adaptive-thinking is present. */
-	assertCompatible(extensionsResult: LoadExtensionsResult): boolean;
+	/** Throw unless exactly one loaded `set_thinking_effort` provider acknowledged the policy. */
+	assertCompatible(extensionsResult: LoadExtensionsResult): void;
 }
 
 /** Return the session policy only when at least one adaptive bound is set. */
@@ -85,7 +84,8 @@ function isMatchingAck(value: unknown, policyId: string): value is ThinkingPolic
  * `ADAPTIVE_THINKING_POLICY_CHANNEL` during extension load, applies the policy
  * to its closure-local state, and emits the ACK channel. Older versions that
  * register `set_thinking_effort` but do not ACK are rejected before the worker
- * session starts, preventing silent fallback to global bounds.
+ * session starts, preventing silent fallback to global bounds. Bounds with no
+ * loaded provider are rejected too: nothing could apply them.
  */
 export function createWorkerThinkingPolicyContext(
 	agent: Pick<AgentConfig, "name" | "thinking" | "thinkingMin" | "thinkingMax">,
@@ -126,7 +126,14 @@ export function createWorkerThinkingPolicyContext(
 			const adaptiveToolOwners = extensionsResult.extensions.filter((extension) =>
 				extension.tools.has("set_thinking_effort")
 			);
-			if (adaptiveToolOwners.length === 0) return false;
+			if (adaptiveToolOwners.length === 0) {
+				throw new Error(
+					`Agent ${JSON.stringify(agent.name)} declares thinkingMin/thinkingMax, but no loaded extension provides ` +
+						"set_thinking_effort, so the bounds would have no effect. Load an adaptive-thinking extension " +
+						"(extensions or extensionInclude) and grant its tool (for example " +
+						"ext:adaptive-thinking:set_thinking_effort), or remove thinkingMin/thinkingMax.",
+				);
+			}
 			if (adaptiveToolOwners.length > 1) {
 				throw new Error(
 					`Agent ${JSON.stringify(agent.name)} loads multiple set_thinking_effort providers (${adaptiveToolOwners
@@ -140,7 +147,7 @@ export function createWorkerThinkingPolicyContext(
 				typeof ack.extension === "string" &&
 				ownerAliases.has(normalizeExtensionIdentity(ack.extension)),
 			);
-			if (matchingAck) return true;
+			if (matchingAck) return;
 			const owners = adaptiveToolOwners.map((extension) => extension.path).join(", ");
 			if (acknowledgements.length > 0) {
 				const received = acknowledgements

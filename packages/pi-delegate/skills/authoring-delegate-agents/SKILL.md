@@ -386,6 +386,12 @@ net. Either list a genuinely different model or omit the field.
 **A declared `thinking` must fall inside `thinkingMin`/`thinkingMax`.** Setting
 `thinking: high` with `thinkingMax: medium` is rejected, not clamped.
 
+**`thinkingMin`/`thinkingMax` need a `set_thinking_effort` provider.** Only an
+adaptive-thinking extension applies the bounds. Load it (`extensionInclude:
+[adaptive-thinking]` or `extensions:`) and grant
+`ext:adaptive-thinking:set_thinking_effort` in `tools:`. A bounded worker with
+no provider fails before model work. For a fixed level, set only `thinking`.
+
 **Guarded commands are auto-denied in non-interactive workers.** Delegated
 workers run without UI by default, so a command-guard confirmation prompt is
 answered "no" automatically and the worker sees a denial it did not ask for. If

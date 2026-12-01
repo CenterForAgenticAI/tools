@@ -1,17 +1,23 @@
+import type { Api, AssistantMessage, AuthResult, Context, Model, ProviderStreamOptions } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 
+/** One-shot completion shared by runtime calls and deterministic test fixtures. */
+export type TextCompletionFunction = (
+	model: Model<Api>,
+	context: Context,
+	options?: ProviderStreamOptions,
+) => Promise<AssistantMessage>;
+
 /**
- * Opaque structural stand-in for Pi's ModelRuntime.
+ * Structural subset of Pi's ModelRuntime used by child-session adapters.
  *
- * The SDK does not expose a stable ModelRuntime type across its supported
- * generations, and the concrete runtime instance must be passed through
- * unchanged. The optional methods name only the cross-version operations used
- * by adapters while keeping generated declarations consumable by both SDK
- * generations.
+ * Operations remain optional for SDK compatibility; the concrete instance passes
+ * through unchanged. Function properties keep strict parameter checking at this
+ * boundary, including for runtimes supplied by downstream tests.
  */
 export type ModelRuntimeLike = object & {
-	complete?: (model: unknown, context: unknown, options?: unknown) => Promise<unknown>;
-	getAuth?: (providerId: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
+	complete?: TextCompletionFunction;
+	getAuth?: (providerId: string, options?: { signal?: AbortSignal }) => Promise<AuthResult | undefined>;
 };
 
 /** Provider-auth facade added after the oldest supported ModelRegistry. */

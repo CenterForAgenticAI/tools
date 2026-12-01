@@ -231,7 +231,7 @@ These values patch a cloned effective agent configuration for one slot only. The
   directly. Selecting that provider's same model is intentionally ambiguous
   and therefore remains on the active route.
 - For invocation-local worker overrides, `fallbackModels` accepts a comma-separated string or string array; management `config` uses an array instead.
-- `thinking` is the initial level; `thinkingMin` and `thinkingMax` bound compatible adaptive changes.
+- `thinking` is the initial level; `thinkingMin` and `thinkingMax` bound compatible adaptive changes. Bounds require a loaded `set_thinking_effort` provider; without one the worker fails before model work.
 - Literal `false` clears one saved thinking field for this invocation.
 - `skill` and `skills` are aliases. Use one. If both are supplied, `skill` wins.
 - `skill: false` removes injected skills and disables inherited skills for that worker.
@@ -1227,7 +1227,7 @@ The additive `shape` field is explicit for every dispatch form. A supervised bac
 
 A driver dispatch adds the driver name, process ID, depth information, and whether authenticated later-turn control is available.
 
-For in-process background runs, the complete content arrives through the automatic completion wake. A detached driver writes a durable pending result instead. On session start or periodic maintenance, whichever live foreground session sharing the same `agentDir` successfully claims that result receives the wake. This delivery boundary is at-least-once: a process crash after sink acceptance but before claim consumption can cause a duplicate wake. A successful detached wake contains the collapsed output; a failed wake directs the caller to `delegate_control({action: "result", runId})` for the failure details.
+For in-process background runs, the complete content arrives through the automatic completion wake. Its owner-scoped record is written to `pending-wakes/` before the run's `completedAt` is persisted and removed only after pi persists the wake to the owner's session file or the owner reads the result. A sent wake keeps its record claimed until then, which can include compaction; a claim that never reaches the session is redelivered after ten minutes. The same bound can send a wake twice: if pi exits after it persists a sent wake but before the session's next `message_start` or `agent_end`, the claim is never settled, and the owner's next `session_start` after ten minutes delivers that wake again. Before this behaviour the record was removed at send, so this duplicate could not happen; receivers should treat a repeated completion wake for the same `runId` as already handled. A record left by a crash or a busy owner is redelivered on the owner's next `session_start` or turn end. A detached driver writes a durable pending result instead. On session start or periodic maintenance, whichever live foreground session sharing the same `agentDir` successfully claims that result receives the wake. This delivery boundary is at-least-once: a process crash after sink acceptance but before claim consumption can cause a duplicate wake. A successful detached wake contains the collapsed output; a failed wake directs the caller to `delegate_control({action: "result", runId})` for the failure details.
 
 ### Awaited result
 

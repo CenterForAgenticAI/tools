@@ -1,24 +1,17 @@
 import type {
 	Api,
 	AssistantMessage,
-	Context,
 	Message,
 	Model,
-	ProviderStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import type { ModelRuntimeLike } from "./sdk-model-runtime.js";
+import type { ModelRuntimeLike, TextCompletionFunction } from "./sdk-model-runtime.js";
 import { findModel, isModelInScope, type ModelScope } from "./model-selection.js";
+
+export type { TextCompletionFunction } from "./sdk-model-runtime.js";
 
 /** Stable built-in destination selected by literal `auto` text-completion routing. */
 export const AUTO_TEXT_COMPLETION_MODEL_REF = "anthropic/claude-haiku-4-5";
-
-/** A one-shot text completion function, injectable for deterministic tests. */
-export type TextCompletionFunction = (
-	model: Model<Api>,
-	context: Context,
-	options?: ProviderStreamOptions,
-) => Promise<AssistantMessage>;
 
 export interface AuthenticatedTextCompletionOptions {
 	model: Model<Api>;
@@ -105,7 +98,7 @@ export async function completeAuthenticatedText(
 
 	let response: AssistantMessage;
 	if (!opts.complete && typeof modelRuntime?.complete === "function") {
-		response = await modelRuntime.complete(model, { systemPrompt, messages }, { signal }) as AssistantMessage;
+		response = await modelRuntime.complete(model, { systemPrompt, messages }, { signal });
 	} else {
 		const auth = await registry.getApiKeyAndHeaders(model);
 		if (!auth.ok) {

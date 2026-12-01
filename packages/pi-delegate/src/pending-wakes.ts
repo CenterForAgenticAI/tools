@@ -708,23 +708,9 @@ export function appendCompletionUsageMetadata(
 	}
 }
 
-/**
- * Send a completion wake, with stale-session live-sink retry and pending-wake
- * persistence. Kept here so pending-wake tests can exercise the redelivery
- * behavior without importing the extension entrypoint and all of its providers.
- */
-export function notifyCompletion(
-	sink: NotifyCompletionSink,
-	input: NotifyCompletionInput,
-	opts?: { agentDir?: string; ownerSessionId?: string },
-): void {
-	const { runId } = input;
-	if (completionResultWasRead(runId, opts?.ownerSessionId)) {
-		appendCompletionUsageMetadata(sink, input, opts?.agentDir);
-		return;
-	}
-	const wakeRetry = retryProjectionForWake(runId, input.finalResults);
-	const effectiveInput: NotifyCompletionInput = {
+function completionWakeInput(input: NotifyCompletionInput): NotifyCompletionInput {
+	const wakeRetry = retryProjectionForWake(input.runId, input.finalResults);
+	return {
 		...input,
 		...(input.mode === "orchestrate" ? { mode: "driver" } : {}),
 		completionNotifyStrategy: resolveCompletionNotifyStrategy(input.completionNotifyStrategy),
@@ -732,16 +718,56 @@ export function notifyCompletion(
 		...(wakeRetry.incomplete ? { retryMetadataIncomplete: true } : {}),
 		...(wakeRetry.truncated ? { retryMetadataTruncated: true } : {}),
 	};
+}
+
+/**
+ * Journal a background run's completion wake in `pending-wakes/` before its
+ * `completedAt` is persisted. The record is the owed-wake fact: a crash before
+ * live delivery leaves it for `session_start` redelivery. Pass the result to
+ * `notifyCompletion` as `journaled`.
+ */
+export function journalCompletionWake(
+	agentDir: string,
+	input: NotifyCompletionInput,
+	opts?: { ownerSessionId?: string },
+): boolean {
+	return writePendingWake(agentDir, completionWakeInput(input), opts);
+}
+
+/**
+ * Send a completion wake, with stale-session live-sink retry and pending-wake
+ * persistence. Kept here so pending-wake tests can exercise the redelivery
+ * behavior without importing the extension entrypoint and all of its providers.
+ * With `journaled`, the record from `journalCompletionWake` is kept for a busy
+ * or unreachable owner. After a send it stays claimed until pi persists the
+ * wake (`settleAppendedCompletionWakes`); a result read removes it at once.
+ */
+export function notifyCompletion(
+	sink: NotifyCompletionSink,
+	input: NotifyCompletionInput,
+	opts?: { agentDir?: string; ownerSessionId?: string; journaled?: boolean },
+): void {
+	const { runId } = input;
+	const journalDir = opts?.journaled ? opts.agentDir : undefined;
+	if (completionResultWasRead(runId, opts?.ownerSessionId)) {
+		if (journalDir) removePendingWake(journalDir, runId);
+		appendCompletionUsageMetadata(sink, input, opts?.agentDir);
+		return;
+	}
+	const effectiveInput = completionWakeInput(input);
+	const persist = () => journalDir !== undefined ||
+		(opts?.agentDir !== undefined && writePendingWake(opts.agentDir, effectiveInput, { ownerSessionId: opts.ownerSessionId }));
 	// Normal callers gate this one-shot side effect on completeRun's successful
 	// terminal transition; durable redelivery is serialized by the file claim.
 	// No secondary in-memory dedup key set is maintained here.
 	const message = buildCompletionMessage(effectiveInput);
 	const deliver = (recipient: NotifyCompletionSink) => {
-		if (opts?.agentDir && !wakeSinkIsIdle(recipient) && writePendingWake(opts.agentDir, effectiveInput, { ownerSessionId: opts.ownerSessionId })) {
+		if (opts?.agentDir && !wakeSinkIsIdle(recipient) && persist()) {
 			releaseCompletionWait(recipient, runId);
 			return;
 		}
 		deliverWakeMessage(recipient, message);
+		if (journalDir) claimSentWake(journalDir, runId);
 		appendCompletionUsageMetadata(recipient, effectiveInput, opts?.agentDir);
 	};
 	try {
@@ -768,7 +794,7 @@ export function notifyCompletion(
 					);
 				}
 			}
-			if (opts?.agentDir && writePendingWake(opts.agentDir, effectiveInput, { ownerSessionId: opts.ownerSessionId })) {
+			if (persist()) {
 				logDelegateDiagnostic(
 					`dispatch auto-wake deferred: parent ctx stale (runId=${runId}); ` +
 						`pending wake persisted, redelivers on next session_start`,
@@ -787,7 +813,7 @@ export function notifyCompletion(
 			// A late SDK race can still throw after its processing-state check.
 			// Preserve the completed run and let startup/maintenance retry from the
 			// durable queue instead of turning report delivery into run-entry failure.
-			if (opts?.agentDir && writePendingWake(opts.agentDir, effectiveInput, { ownerSessionId: opts.ownerSessionId })) {
+			if (persist()) {
 				logDelegateDiagnostic(
 					`dispatch auto-wake queued after recipient processing race (runId=${runId})`,
 					{ agentDir: opts?.agentDir, level: "warn" },
@@ -795,6 +821,8 @@ export function notifyCompletion(
 				return;
 			}
 		}
+		// An unrecognised send error may be permanent; a kept record would retry forever.
+		if (journalDir) removePendingWake(journalDir, runId);
 		throw err;
 	}
 	logDelegateDiagnostic(
@@ -1473,6 +1501,57 @@ export function removePendingEscalationWakesForRoot(agentDir: string, rootRunId:
 	}
 }
 
+/**
+ * Pi persists a sent wake only after the extension `message_end` handlers
+ * return, and a wake that triggers a turn reaches `message_end` only after the
+ * turn is prepared, which can include compaction. Until then the sent wake is
+ * in neither the session file nor `pending-wakes/`, so its carrier stays
+ * claimed. A claim that never reaches the transcript goes stale after this
+ * bound and is redelivered. If pi exits after persisting the wake but before the
+ * session's next event settles the claim, the wake is redelivered once more
+ * after this bound: a duplicate the remove-at-send behaviour did not have.
+ */
+export const PENDING_WAKE_CLAIM_MS = 10 * 60_000;
+
+const APPENDED_WAKES_KEY = Symbol.for("pi-delegate.appendedCompletionWakes");
+
+/** Noted run IDs by session, shared through `globalThis` across module reloads. */
+function appendedWakes(): Map<string, Set<string>> {
+	const shared = globalThis as Record<symbol, unknown>;
+	const existing = shared[APPENDED_WAKES_KEY];
+	if (existing instanceof Map) return existing as Map<string, Set<string>>;
+	const created = new Map<string, Set<string>>();
+	shared[APPENDED_WAKES_KEY] = created;
+	return created;
+}
+
+function claimSentWake(agentDir: string, runId: string): void {
+	const file = path.join(resolvePendingWakesDir(agentDir), `${runId}.json`);
+	tryWithStateFileLock(file, () => claimPendingResult(file));
+}
+
+/** Note a completion wake at its `message_end`; pi persists it after the handlers return. */
+export function noteAppendedCompletionWake(sessionKey: string, message: unknown): void {
+	const candidate = message as { role?: unknown; customType?: unknown; details?: { runId?: unknown } } | undefined;
+	if (candidate?.role !== "custom" || candidate.customType !== DELEGATE_COMPLETE_CUSTOM_TYPE) return;
+	const runId = candidate.details?.runId;
+	if (typeof runId !== "string") return;
+	const noted = appendedWakes();
+	noted.set(sessionKey, (noted.get(sessionKey) ?? new Set()).add(runId));
+}
+
+/**
+ * Remove the carriers of the wakes noted for a session. Pi awaits each agent
+ * event's listeners in order, so the session's next event sees them persisted.
+ */
+export function settleAppendedCompletionWakes(agentDir: string, sessionKey: string): void {
+	const noted = appendedWakes();
+	const runIds = noted.get(sessionKey);
+	if (!runIds) return;
+	noted.delete(sessionKey);
+	for (const runId of runIds) removePendingWake(agentDir, runId);
+}
+
 /** Remove a pending wake file for a run, plus any in-flight claim file. Best-effort. */
 export function removePendingWake(agentDir: string, runId: string): void {
 	if (!isSafeRunId(runId)) return;
@@ -1526,7 +1605,7 @@ export function scanPendingWakes(agentDir: string): PendingWake[] {
 	const dir = resolvePendingWakesDir(agentDir);
 	let entries: string[];
 	try {
-		sweepStaleClaims(dir);
+		sweepStaleClaims(dir, PENDING_WAKE_CLAIM_MS);
 		entries = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
 	} catch {
 		return [];
@@ -1773,6 +1852,11 @@ export function deliverPendingDispatchWakes(
 					completionDelivered = true;
 				}
 				appendCompletionUsageMetadata(sink, effectiveInput, agentDir);
+				if (!acknowledged) {
+					// The claim, and its pins, stay until pi persists the wake.
+					delivered++;
+					continue;
+				}
 			}
 			// Transfer retention only after the receiver accepted the wake, while the
 			// claimed carrier still owns the durable pin. If either transfer or

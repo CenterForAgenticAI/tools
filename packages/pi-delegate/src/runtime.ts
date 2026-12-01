@@ -5984,13 +5984,20 @@ function writeCompletedRunResultSidecar(run: DelegateDispatchState): boolean {
  * Mark a run as finished with the final per-entry results.
  * Returns true only for the call that won the terminal transition so callers
  * can gate one-shot side effects such as the aggregate completion wake.
+ * `beforeCompletionVisible` runs only for that call, before `completedAt` is
+ * persisted, so a durable completion-wake record precedes the terminal state.
  */
-export function completeRun(registration: string | DelegateDispatchState, finalResult: RunResult[]): boolean {
+export function completeRun(
+	registration: string | DelegateDispatchState,
+	finalResult: RunResult[],
+	beforeCompletionVisible?: () => void,
+): boolean {
 	// Deferred producers must retain the registration admitted before their await.
 	if (typeof registration !== "string" && !hasLocalRunAuthority(registration)) return false;
 	const runId = typeof registration === "string" ? registration : registration.runId;
 	const run = runs.get(runId);
 	if (!run || run.completedAt !== undefined) return false;
+	beforeCompletionVisible?.();
 	const storedResults = finalResult.map((result) => cloneRunResult(result));
 	for (const result of storedResults) {
 		mergeTickerUsageIntoFinalResult(run.forks[result.name], result);

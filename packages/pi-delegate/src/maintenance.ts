@@ -49,7 +49,7 @@ import { configuredPackageRoots } from "./configured-package-roots.js";
 import { loadConfigReadOnly, type DelegateConfig } from "./config.js";
 import { isUniformRunLive, listAllRunStatuses } from "./run-introspect.js";
 import { isOwnedByThisProcess, listRuns, resolveRuntimeStatePath } from "./runtime.js";
-import { getLiveWakeSink, resolvePendingWakesDir } from "./pending-wakes.js";
+import { getLiveWakeSink, PENDING_WAKE_CLAIM_MS, resolvePendingWakesDir } from "./pending-wakes.js";
 import {
 	ASK_TOOL_NAME,
 	BUILTIN_TOOL_NAMES,
@@ -285,8 +285,8 @@ function countFiles(dir: string, match: (name: string) => boolean): number {
 	}
 }
 
-/** Count abandoned `.json.delivered` claims (older than STALE_CLAIM_MS) in `dir`. */
-function countStaleClaims(dir: string, now: number): number {
+/** Count abandoned `.json.delivered` claims (older than `staleAfterMs`) in `dir`. */
+function countStaleClaims(dir: string, now: number, staleAfterMs: number): number {
 	let stale = 0;
 	let names: string[];
 	try {
@@ -297,7 +297,7 @@ function countStaleClaims(dir: string, now: number): number {
 	for (const name of names) {
 		if (!name.endsWith(".json.delivered")) continue;
 		try {
-			if (now - fs.statSync(path.join(dir, name)).mtimeMs > STALE_CLAIM_MS) stale++;
+			if (now - fs.statSync(path.join(dir, name)).mtimeMs > staleAfterMs) stale++;
 		} catch {
 			/* raced */
 		}
@@ -532,7 +532,7 @@ export function collectDelegateHealth(
 		),
 		pendingWakes: countFiles(pendingWakesDir, (n) => n.endsWith(".json")),
 		pendingDriverResults: countFiles(driverPendingDir, (n) => n.endsWith(".json")),
-		staleClaims: countStaleClaims(pendingWakesDir, now) + countStaleClaims(driverPendingDir, now),
+		staleClaims: countStaleClaims(pendingWakesDir, now, PENDING_WAKE_CLAIM_MS) + countStaleClaims(driverPendingDir, now, STALE_CLAIM_MS),
 		// Keep the raw exception in diagnostics/getMaintenanceStatus for local
 		// debugging, but health text/details receive only a fixed category.
 		maintenance: {

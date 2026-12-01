@@ -57,6 +57,8 @@ export interface AcquireLiveWorkerSlotOptions {
 	forkName?: string;
 	/** Called with the 1-based queue position when queued and when it moves. */
 	onQueued?: (position: number) => void;
+	/** Notify on entering and leaving the queue, including cancellation. */
+	onSlotWaitChange?: (waiting: boolean) => void;
 	now?: () => number;
 }
 
@@ -164,17 +166,18 @@ function drain(state: CapState): void {
  */
 function waitForSlot(
 	state: CapState,
-	options: { signal?: AbortSignal; runId?: string; forkName?: string; onQueued?: (position: number) => void },
+	options: Omit<AcquireLiveWorkerSlotOptions, "max" | "now">,
 	register?: (cancel: () => void) => void,
 ): Promise<void> {
-	const signal = options.signal;
+	const { signal, onSlotWaitChange } = options;
 	if (signal?.aborted) return Promise.reject(new LiveWorkerSlotAbortedError());
 	// Strict FIFO: a newcomer never overtakes a queued run.
 	if (state.queue.length === 0 && hasFreeSlot(state)) {
 		state.live += 1;
 		return Promise.resolve();
 	}
-	return new Promise<void>((resolve, reject) => {
+	onSlotWaitChange?.(true);
+	const wait = new Promise<void>((resolve, reject) => {
 		const leave = () => {
 			const index = state.queue.indexOf(waiter);
 			if (index < 0) return;
@@ -198,6 +201,7 @@ function waitForSlot(
 		register?.(leave);
 		drain(state);
 	});
+	return onSlotWaitChange ? wait.finally(() => onSlotWaitChange(false)) : wait;
 }
 
 function reapIdleHolders(state: CapState): void {
@@ -276,7 +280,7 @@ function makeLease(state: CapState, base: AcquireLiveWorkerSlotOptions, waitedMs
 			if (released) return Promise.reject(new LiveWorkerSlotAbortedError());
 			pending ??= waitForSlot(
 				state,
-				{ signal, runId: base.runId, forkName: base.forkName, onQueued: base.onQueued },
+				{ ...base, signal },
 				(cancel) => { cancelPending = cancel; },
 			).then(
 				() => {

@@ -1,5 +1,6 @@
 import type { AgentConfig } from "./agents.js";
 import { resolveChildCwd } from "./cwd-resolution.js";
+import type { AcquireLiveWorkerSlotOptions } from "./live-worker-cap.js";
 import { savedChainContextForStep } from "./saved-chain-context.js";
 import {
 	isPathWithinRoots,
@@ -24,6 +25,11 @@ export interface NestedDelegateCallerPolicy {
 	confinement?: WriteConfinementPolicy;
 	/** Immutable absolute deadline inherited by an explicitly nested direct call. */
 	parentDeadlineAtMs?: number;
+	/** Track an in-flight direct child for the caller's silence timer. */
+	startAwaitedChild?: () => {
+		onSlotWaitChange: NonNullable<AcquireLiveWorkerSlotOptions["onSlotWaitChange"]>;
+		finish: () => void;
+	};
 }
 
 /** One slot's requested filesystem authority, for the nested clamp. */

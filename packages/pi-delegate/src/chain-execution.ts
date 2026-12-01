@@ -239,6 +239,7 @@ export interface ExecuteChainArgs {
 	/** Owning foreground session id used to scope durable completion wakes. */
 	ownerSessionId?: string;
 	signal?: AbortSignal;
+	startAwaitedChild?: DirectContext["startAwaitedChild"];
 	/** Optional per-entry signal. The parent signal remains authoritative and is combined with it. */
 	getForkSignal?: (forkName: string) => AbortSignal | undefined;
 	/** Resolve the cancellation reason for one entry, falling back to the run-level reason. */
@@ -899,6 +900,7 @@ async function runSequentialStep(
 			: {}),
 		originatorEscalationConfig: ctx.config?.escalation,
 		signal: chainEntrySignal(ctx, stepName),
+		startAwaitedChild: ctx.startAwaitedChild,
 		runId: ctx.runId,
 		forkName: stepName,
 		childIndex: stepIndex,
@@ -1223,6 +1225,7 @@ async function runParallelStep(
 			tasks: stepTasks,
 			concurrency,
 			signal: ctx.signal,
+			startAwaitedChild: ctx.startAwaitedChild,
 			taskSignals: Object.keys(taskSignals).length > 0 ? taskSignals : undefined,
 			ctxCwd: ctx.cwd,
 			mainModel: ctx.mainModel,

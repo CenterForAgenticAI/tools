@@ -403,10 +403,7 @@ export function buildRunTimeoutReceipt(transcript: readonly TranscriptEntry[]): 
 		"The run timed out before the worker or supervisor committed a deliverable.",
 		"",
 		`Worker activity (${projection.workerResultCount} result(s), ${projection.workerErrorCount} error(s), ${projection.activeWorkerToolCount} unfinished call(s)):`,
-		...shown.map((item) => {
-			const meta = item.toolMeta ? boundActivityText(item.toolMeta) : "";
-			return `- ${item.toolName ?? "tool"}${meta ? ` ${meta}` : ""}`;
-		}),
+		...shown.map((item) => `- ${item.toolName ?? "tool"}`),
 		...(shown.length === 0 ? ["- none observed"] : []),
 		...(omitted > 0 ? [`- ${omitted} activity item(s) omitted from this whole-run sample`] : []),
 		"",

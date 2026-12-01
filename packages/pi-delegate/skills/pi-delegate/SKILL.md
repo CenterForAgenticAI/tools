@@ -368,9 +368,10 @@ missing, the selector is skipped with a diagnostic; it never activates sibling
 extension tools. A configured provider that fails to load or is removed by explicit policy
 remains a setup error. Ambiguous or malformed selectors still fail closed. Explicit
 allowlists that select no usable tools also fail closed instead of widening to
-Pi defaults. Bounds remain dormant if adaptive-thinking is absent. A loaded
-`set_thinking_effort` provider must acknowledge pi-delegate's session-local
-policy protocol v1 or the worker fails before model work.
+Pi defaults. Bounds require a loaded `set_thinking_effort` provider: a bounded
+worker with no provider fails before model work. The provider must acknowledge
+pi-delegate's session-local policy protocol v1 or the worker also fails before
+model work.
 
 Nested delegation uses a separate depth policy. Its conservative default is 3,
 but a fresh root agent may set `maxSubagentDepth` to 3, 4, 5, or another

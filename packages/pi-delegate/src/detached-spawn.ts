@@ -1358,12 +1358,12 @@ export const STALE_CLAIM_MS = 60_000;
  * to the caller (both scanners treat a missing dir as "nothing pending");
  * per-entry recovery failures are swallowed (retried next scan).
  */
-export function sweepStaleClaims(dir: string): void {
+export function sweepStaleClaims(dir: string, staleAfterMs = STALE_CLAIM_MS): void {
 	for (const name of fs.readdirSync(dir)) {
 		if (!name.endsWith(".json.delivered")) continue;
 		const claimed = path.join(dir, name);
 		try {
-			if (Date.now() - fs.statSync(claimed).mtimeMs > STALE_CLAIM_MS) {
+			if (Date.now() - fs.statSync(claimed).mtimeMs > staleAfterMs) {
 				fs.renameSync(claimed, claimed.slice(0, -".delivered".length));
 			}
 		} catch {
