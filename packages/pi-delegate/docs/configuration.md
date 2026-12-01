@@ -104,7 +104,10 @@ manual merge/removal.
 `skill.excludeSections` is re-read during startup and resource reload. Pi package filters, `autoload`, project trust, and direct/CLI loading remain authoritative; a disabled package skill is not re-enabled by this setting. This setting does not interpolate runtime timeout values into skill prose.
 
 Other knobs: `windDownGraceMs` (global fallback grace window after the
-per-run wall-clock budget before hard-cancel; default 90s),
+per-run wall-clock budget before hard-cancel; default 90s. An explicit value,
+including `0`, caps agent and invocation grace for a positive wall-clock
+budget that hard-cancels. Direct silence and worker teardown retain the grace
+selected by ordinary precedence),
 `max_duration_ms` / `wind_down_grace_ms` on agent definitions and on solo or
 supervised run entries (invocation > agent > global; `0` explicitly disables
 unless a positive global ceiling is configured; a positive floor alone does not

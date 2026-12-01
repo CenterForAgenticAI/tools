@@ -18,7 +18,7 @@ export interface TimeoutLayer {
 	minDurationMs?: unknown;
 }
 
-export interface ResolvedRunTimeoutPolicy {
+export interface RunTimeoutMetadata {
 	/** Effective absolute budget. `0` means disabled when no positive ceiling applies. */
 	readonly maxDurationMs: number;
 	/** Grace after the one-shot wind-down steer. */
@@ -27,6 +27,11 @@ export interface ResolvedRunTimeoutPolicy {
 	readonly globalMaxDurationMs: number;
 	/** Whether caller/agent budgets hard-cancel after grace. Absent on legacy policies. */
 	readonly enforceWallClockBudget?: boolean;
+}
+
+export interface ResolvedRunTimeoutPolicy extends RunTimeoutMetadata {
+	/** Original grace for silence and teardown when the wall-clock grace is capped. */
+	readonly nonWallClockGraceMs?: number;
 }
 
 /** Accept only values safe for Node's setTimeout and the public contract. */
@@ -59,6 +64,7 @@ export function firstValidTimeoutMs(...values: unknown[]): number | undefined {
  * duration is additionally an absolute ceiling when positive, so a worker's
  * `0` cannot disable an operator-enforced cap. A positive global minimum raises
  * only a selected duration that was explicitly stated and is positive.
+ * A configured global grace caps the selected grace when expiry hard-cancels.
  */
 export function resolveRunTimeoutPolicy(args: {
 	global?: TimeoutLayer;
@@ -91,13 +97,31 @@ export function resolveRunTimeoutPolicy(args: {
 		globalMinDurationMs > 0 && selectedMaxDurationMs > 0
 			? Math.max(ceilingAppliedDurationMs, globalMinDurationMs)
 			: ceilingAppliedDurationMs;
+	const globalGraceMs = normalizeTimeoutMs(args.global?.windDownGraceMs);
 	const windDownGraceMs =
 		firstValidTimeoutMs(
 			args.invocation?.windDownGraceMs,
 			args.agent?.windDownGraceMs,
-			args.global?.windDownGraceMs,
-		) ?? DEFAULT_WIND_DOWN_GRACE_MS;
-	return Object.freeze({ maxDurationMs, windDownGraceMs, globalMaxDurationMs, enforceWallClockBudget });
+		) ?? globalGraceMs ?? DEFAULT_WIND_DOWN_GRACE_MS;
+	const policy = { maxDurationMs, windDownGraceMs, globalMaxDurationMs, enforceWallClockBudget };
+	if (maxDurationMs > 0 && globalGraceMs !== undefined && globalGraceMs < windDownGraceMs && isHardCancelEnabled(policy)) {
+		return Object.freeze({ ...policy, windDownGraceMs: globalGraceMs, nonWallClockGraceMs: windDownGraceMs });
+	}
+	return Object.freeze(policy);
+}
+
+export function resolveNonWallClockGraceMs(policy?: ResolvedRunTimeoutPolicy): number {
+	return policy?.nonWallClockGraceMs ?? policy?.windDownGraceMs ?? DEFAULT_WIND_DOWN_GRACE_MS;
+}
+
+export function projectRunTimeoutMetadata(policy: RunTimeoutMetadata): RunTimeoutMetadata {
+	const { maxDurationMs, windDownGraceMs, globalMaxDurationMs, enforceWallClockBudget } = policy;
+	return {
+		maxDurationMs,
+		windDownGraceMs,
+		globalMaxDurationMs,
+		...(enforceWallClockBudget !== undefined ? { enforceWallClockBudget } : {}),
+	};
 }
 
 /** Whether wall-clock expiry hard-cancels after the wind-down grace period. */

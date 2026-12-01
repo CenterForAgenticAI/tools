@@ -46,7 +46,7 @@ import {
 	StateLockTimeoutError,
 	withStateFileLock,
 } from "./state-io.js";
-import { MAX_TIMEOUT_MS, normalizeTimeoutMs, type ResolvedRunTimeoutPolicy } from "./fork-timeout.js";
+import { MAX_TIMEOUT_MS, normalizeTimeoutMs, type RunTimeoutMetadata } from "./fork-timeout.js";
 import { isSafeRunId } from "./run-id.js";
 import {
 	effectiveAttempt,
@@ -463,7 +463,7 @@ export interface RunLiveState {
 	/** Immutable absolute deadline captured at the first running transition. */
 	timeoutDeadlineAtMs?: number;
 	/** Effective supervised timeout policy captured before dispatch. */
-	timeoutPolicy?: ResolvedRunTimeoutPolicy;
+	timeoutPolicy?: RunTimeoutMetadata;
 	/**
 	 * Accumulated cost in USD so far, surfaced for the cancel-confirm dialog so
 	 * it can threshold on expensive entries. Patched by the fork-runner alongside

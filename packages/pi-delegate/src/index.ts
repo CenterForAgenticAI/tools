@@ -137,6 +137,7 @@ import { applyInvocationOverrides, type InvocationAgentOverrides } from "./invoc
 import {
 	captureRunTimeoutDeadline,
 	isHardCancelEnabled,
+	projectRunTimeoutMetadata,
 	resolveRunTimeoutPolicy,
 } from "./fork-timeout.js";
 import { wireSignalToDispatch } from "./dispatch-signal.js";
@@ -1058,7 +1059,7 @@ export function applyResolvedTimeoutMetadata(
 		const request = requests.find((item) => item.name === result.name);
 		if (!request?.timeoutPolicy || request.timeoutPolicy.maxDurationMs <= 0) continue;
 		result.timeout = {
-			...request.timeoutPolicy,
+			...projectRunTimeoutMetadata(request.timeoutPolicy),
 			...(deadlines.has(result.name) ? { deadlineAtMs: deadlines.get(result.name) } : {}),
 		};
 	}

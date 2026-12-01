@@ -528,8 +528,9 @@ instant. With the default `enforceWallClockBudget: false`, a caller- or
 agent-supplied budget sends the one-shot wind-down steer and starts grace, but
 leaves hard cancellation disabled. Set `enforceWallClockBudget: true` to hard-
 cancel after grace. A positive global `perForkMaxDurationMs` always hard-cancels
-after grace and remains an operator ceiling. Shutdown overhead can make observed
-wall-clock time exceed `max_duration_ms`.
+after grace and remains an operator ceiling. When expiry hard-cancels, an explicit
+global `windDownGraceMs`, including `0`, caps agent and invocation grace.
+Shutdown overhead can make observed wall-clock time exceed `max_duration_ms`.
 
 A solo run may declare one authoritative file-backed artifact with `artifact`.
 The worker must write that file at the absolute artifact-workspace path the runtime injects.

@@ -38,7 +38,7 @@ import {
 	createAgentActivityProjector,
 	type ActorActivityPublisher,
 } from "./actor-activity.js";
-import { DEFAULT_WIND_DOWN_GRACE_MS, type ResolvedRunTimeoutPolicy } from "./fork-timeout.js";
+import { resolveNonWallClockGraceMs, type ResolvedRunTimeoutPolicy, type RunTimeoutMetadata } from "./fork-timeout.js";
 import type { WorktreeDiff } from "./worktree.js";
 import {
 	PARENT_TRANSCRIPT_SEARCH_TOOL_NAME,
@@ -676,7 +676,7 @@ export interface RunResult {
 	 */
 	steered?: boolean;
 	/** Immutable timeout metadata captured by the supervised runtime. */
-	timeout?: ResolvedRunTimeoutPolicy & { readonly deadlineAtMs?: number };
+	timeout?: RunTimeoutMetadata & { readonly deadlineAtMs?: number };
 	/**
 	 * Ordered list of worker sessions that were retired via `restart_worker`
 	 * before the current (final) one. Absent / empty when no restarts
@@ -2222,7 +2222,7 @@ async function runForkInner(
 					label: `supervised fork "${req.name}"`,
 					now: () => credentialRetryBudget.clock.now(),
 					credentialRetryBudget,
-					abortGraceMs: req.timeoutPolicy?.windDownGraceMs ?? DEFAULT_WIND_DOWN_GRACE_MS,
+					abortGraceMs: resolveNonWallClockGraceMs(req.timeoutPolicy),
 				});
 				liveWorkerSlot.admitted = true;
 				if (fctx.signal?.aborted) throw new Error("aborted before fork construction");

@@ -102,6 +102,8 @@ import type { AcquireLiveWorkerSlotOptions, LiveWorkerLease } from "./live-worke
 import {
 	DEFAULT_WIND_DOWN_GRACE_MS,
 	isHardCancelEnabled,
+	projectRunTimeoutMetadata,
+	resolveNonWallClockGraceMs,
 	type ResolvedRunTimeoutPolicy,
 } from "./fork-timeout.js";
 import {
@@ -1055,7 +1057,8 @@ async function runDirectWorkerInner(
 			if (abortListener) cancellationSignal.removeEventListener("abort", abortListener);
 		}
 	};
-	const silenceGraceMs = req.timeoutPolicy?.windDownGraceMs ?? DEFAULT_WIND_DOWN_GRACE_MS;
+	const silenceGraceMs = resolveNonWallClockGraceMs(req.timeoutPolicy);
+	const wallClockGraceMs = req.timeoutPolicy?.windDownGraceMs ?? DEFAULT_WIND_DOWN_GRACE_MS;
 	const silenceGuardEnabled = recordActorActivity !== undefined;
 
 	function shouldCheckSilence(): boolean {
@@ -1122,15 +1125,26 @@ async function runDirectWorkerInner(
 				}
 			}
 		}
-		const hardCancelEnabled = reason === "heartbeat" ||
-			(req.timeoutPolicy !== undefined && isHardCancelEnabled(req.timeoutPolicy));
+		const hardWallClockEnabled = req.timeoutPolicy !== undefined && isHardCancelEnabled(req.timeoutPolicy);
+		const hardCancelEnabled = reason === "heartbeat" || hardWallClockEnabled;
+		const remainingWallClockGraceMs = hardWallClockEnabled && absoluteDeadlineAtMs !== undefined
+			? Math.max(0, absoluteDeadlineAtMs + wallClockGraceMs - deadlineClock.now())
+			: Infinity;
+		// During silence grace, the hard wall-clock cutoff can arrive first.
+		// After silence recovery, the previous steer still counts.
+		const graceMs = reason === "heartbeat"
+			? Math.min(silenceGraceMs, remainingWallClockGraceMs)
+			: firstWindDown ? wallClockGraceMs : Math.min(wallClockGraceMs, remainingWallClockGraceMs);
+		const cancelReason = reason === "heartbeat" && remainingWallClockGraceMs <= silenceGraceMs
+			? "wall-clock"
+			: reason;
 		if (firstWindDown) {
 			logDelegateDiagnostic(
 				reason === "heartbeat"
 					? `worker '${req.name}' exceeded the default ${DEFAULT_DIRECT_WORKER_SILENCE_TIMEOUT_MS}ms silence bound; steering wind-down ` +
-						`(wrap up now), granting ${silenceGraceMs}ms grace before hard-cancel.`
+					`(wrap up now), granting ${graceMs}ms grace before hard-cancel.`
 					: `worker '${req.name}' hit wall-clock budget; steering wind-down ` +
-						`(wrap up now), granting ${silenceGraceMs}ms grace` +
+					`(wrap up now), granting ${graceMs}ms grace` +
 						(hardCancelEnabled ? " before hard-cancel." : ". Hard cancellation is disabled."),
 				{ agentDir: dctx.agentDir },
 			);
@@ -1141,11 +1155,11 @@ async function runDirectWorkerInner(
 			if (workerConcluded || cancellationSource !== undefined) return;
 			activeWindDownReason = undefined;
 			if (hardCancelEnabled) {
-				hardCancelFor(reason);
+				hardCancelFor(cancelReason);
 				return;
 			}
 			scheduleNextDeadline();
-		}, silenceGraceMs);
+		}, graceMs);
 		graceTimerScheduled = true;
 	}
 
@@ -1877,7 +1891,7 @@ async function runDirectWorkerInner(
 			if (timeoutPolicy && timeoutPolicy.maxDurationMs > 0) {
 				absoluteDeadlineAtMs = lastActivityAt + timeoutPolicy.maxDurationMs;
 				if (lifecycle.nestedDelegatePolicy) lifecycle.nestedDelegatePolicy.parentDeadlineAtMs = absoluteDeadlineAtMs;
-				emit({ timeoutDeadlineAtMs: absoluteDeadlineAtMs, timeoutPolicy });
+				emit({ timeoutDeadlineAtMs: absoluteDeadlineAtMs, timeoutPolicy: projectRunTimeoutMetadata(timeoutPolicy) });
 			}
 			// Keep the timer referenced. A blocked CLI provider may leave no other
 			// event-loop handle; terminal cleanup always clears it.
