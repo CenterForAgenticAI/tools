@@ -639,6 +639,12 @@ export type ForkRunState = DelegateDispatchState;
 
 type EventEmitter = (channel: string, data: unknown) => void;
 
+// Worker loaders can instantiate this module separately from the foreground.
+const runtimeEventEmitterKey = Symbol.for("pi-delegate.runtimeEventEmitter");
+const runtimeEventHost = globalThis as typeof globalThis & {
+	[runtimeEventEmitterKey]?: EventEmitter;
+};
+
 // Module-level state. `runs` is the active+completed registry.
 const runs = new Map<string, DelegateDispatchState>();
 const hydratedRunIds = new Set<string>();
@@ -652,7 +658,6 @@ const locallyRegisteredActiveRunIds = new Set<string>();
 const overlappingLocalGenerationRunIds = new Set<string>();
 /** A replaced root cannot safely reattribute an already-active ownerless child. */
 const replacedLocalRootGenerationRunIds = new Set<string>();
-let emitter: EventEmitter | undefined;
 /**
  * Exact pre-send recovery observations admitted by this module instance.
  * A caller-supplied object or a snapshot from a replaced module cannot gain the
@@ -4143,9 +4148,17 @@ export function isRuntimePersistenceHydrated(): boolean {
 	return persistenceHydrated;
 }
 
-/** Wire the pi event bus into the runtime. Called from the extension factory. */
+/**
+ * Wire the foreground Pi event bus into the process's delegate runtimes.
+ * One process hosts one foreground session; the latest binding wins.
+ */
 export function setEventEmitter(fn: EventEmitter | undefined): void {
-	emitter = fn;
+	runtimeEventHost[runtimeEventEmitterKey] = fn;
+}
+
+/** Unbind `fn` unless a successor foreground has already replaced it. */
+export function clearEventEmitter(fn: EventEmitter): void {
+	if (runtimeEventHost[runtimeEventEmitterKey] === fn) runtimeEventHost[runtimeEventEmitterKey] = undefined;
 }
 
 /** Observe one native worker attempt without changing its transcript identity. */
@@ -4171,6 +4184,7 @@ export function observeWorkerSession(
 }
 
 function emit(channel: string, data: unknown): void {
+	const emitter = runtimeEventHost[runtimeEventEmitterKey];
 	if (!emitter) return;
 	try {
 		emitter(channel, data);
@@ -6202,7 +6216,7 @@ export function __resetRuntimeForTests(): void {
 	hydratedRunIds.clear();
 	pendingPromptsByEntry.clear();
 	pendingPromptIdSeq = 0;
-	emitter = undefined;
+	setEventEmitter(undefined);
 	runtimeStatePath = undefined;
 	runtimeAgentDir = undefined;
 	runtimePersistenceSessionId = undefined;

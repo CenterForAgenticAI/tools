@@ -386,6 +386,7 @@ import {
 	registerRun,
 	registerRunWithRetryClaims,
 	setEventEmitter,
+	clearEventEmitter,
 	type SteerDelivery,
 	sweepOldCompletedRuns,
 	updateRunState,
@@ -7657,13 +7658,6 @@ export default function (pi: ExtensionAPI) {
 			});
 	});
 
-	// ───────────────────────────────────────────────────────────────────────────────────
-	// Session lifecycle: wire the runtime emitter into pi.events, attach the
-	// status widget on session_start, and abort any live runs + dispose the
-	// widget on session_shutdown.
-	// ───────────────────────────────────────────────────────────────────────────────────
-	setEventEmitter((channel, data) => pi.events.emit(channel, data));
-
 	// B.4 follow-up: sweep stale chain dirs on extension load. Cheap (≤
 	// `readdirSync` over a single tmp folder), runs once per pi session.
 	// Without this, users who invoke chain mode rarely accumulate dirs
@@ -7803,8 +7797,12 @@ export default function (pi: ExtensionAPI) {
 	// skill names before emitting the bridge request. See
 	// docs/prompt-template-bridge.md §3.2.
 	const ptmRuntimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+	const foregroundEventEmitter = (channel: string, data: unknown) => pi.events.emit(channel, data);
 	pi.on("session_start", (_event, ctx) => {
 		if (shouldSkipForegroundLifecycleForDelegateOwnedApi(pi)) return;
+		// In-process workers share the runtime and dispose their own Pi API
+		// before the run publishes its terminal event.
+		setEventEmitter(foregroundEventEmitter);
 		const delegateChild = process.env.PI_DELEGATE_CHILD === "1";
 		recoveryAuthorityEpoch++;
 		invocationAuthority.replace(undefined);
@@ -8188,6 +8186,8 @@ export default function (pi: ExtensionAPI) {
 		// Keep fabricSuppressedTools: if Pi reuses this tool registry, the next
 		// reconciliation restores exactly those names.
 		fabric.adapter?.sessionShutdown();
+		// This `pi` goes stale after shutdown; a successor rebinds on session_start.
+		clearEventEmitter(foregroundEventEmitter);
 		// Withdraw the runtime API last: the registered handlers it invokes are
 		// about to be invalidated, and a retained client must fail closed with
 		// core-unavailable rather than reach them. Only this instance's core is

@@ -92,7 +92,12 @@ import {
 	ORCHESTRATE_OWNER_SESSION_ENV,
 } from "./detached-spawn.js";
 import { createChildLogWriter, type ChildLogWriter } from "./orchestrate-childlog.js";
-import { spawnEnvPatch, withTrustedEnvOverrides } from "./env-overrides.js";
+import {
+	clearedPaneAttachmentEnv,
+	PANE_ATTACHMENT_ENV_KEYS,
+	spawnEnvPatch,
+	withTrustedEnvOverrides,
+} from "./env-overrides.js";
 import type { DepthFrame } from "./depth-guard.js";
 import {
 	OrchestrateRpcClient,
@@ -1049,6 +1054,9 @@ export function runPiChild(args: {
 			for (const [key, value] of Object.entries(childEnv)) {
 				if (value === undefined) delete childEnv[key];
 			}
+			for (const key of PANE_ATTACHMENT_ENV_KEYS) {
+				delete childEnv[key];
+			}
 			child = spawn(args.command, args.argv, {
 				cwd: args.cwd,
 				stdio: ["pipe", "pipe", "pipe"],
@@ -1628,6 +1636,7 @@ export function buildPiChildSpawnEnv(
 ): Record<string, string | undefined> {
 	return {
 		...spawnEnvPatch(cfg.env),
+		...clearedPaneAttachmentEnv(),
 		PI_DELEGATE_CHILD: "1",
 		[PI_AGENT_DIR_ENV]: cfg.agentDir,
 		// Owner attribution is trusted cfg metadata, not lineage authority. Put it

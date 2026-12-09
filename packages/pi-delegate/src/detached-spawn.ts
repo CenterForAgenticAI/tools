@@ -50,7 +50,7 @@ import { isSafeRunId } from "./run-id.js";
 import { assertValidTasksSeed, parseTaskLedger, type TaskLedger, type TasksSeed } from "./task-seam.js";
 import type { ThinkingLevel } from "./thinking-policy.js";
 import type { ExtSelector } from "./tool-surface.js";
-import { materializeEnv, type EnvOverrides } from "./env-overrides.js";
+import { materializeEnv, stripPaneAttachmentEnv, type EnvOverrides } from "./env-overrides.js";
 import { openChildLogFd, sweepOrchestrateChildLogs } from "./orchestrate-childlog.js";
 
 // ── On-disk runtime layout ──────────────────────────────────────────────────
@@ -1584,7 +1584,7 @@ export function spawnDetachedOrchestrate(
 			stdio,
 			// Inherit the parent env. Node B injects the serialized lineage /
 			// derived-key env here; node A inherits the bare environment.
-			env: materializeEnv(cfg.env),
+			env: stripPaneAttachmentEnv(materializeEnv(cfg.env)),
 		});
 	} catch (err) {
 		cleanupRejectedSpawn();

@@ -6,6 +6,52 @@ import { TASK_ATTEMPT_ENV, TASKS_SEED_ENV } from "./task-seam.js";
 export type EnvOverrides = Readonly<Record<string, string | null>>;
 
 /**
+ * Terminal/pane-attachment environment variables owned by the parent terminal
+ * multiplexer or Herdr UI host. Delegated child Pi processes and detached
+ * orchestrate runners must not inherit these variables so they cannot hijack
+ * or retitle the user's interactive pane.
+ */
+export const PANE_ATTACHMENT_ENV_KEYS = [
+	"HERDR_ENV",
+	"HERDR_PANE_ID",
+	"HERDR_TAB_ID",
+	"HERDR_WORKSPACE_ID",
+	"HERDR_SOCKET_PATH",
+	"HERDR_CLIENT_SOCKET_PATH",
+	"HC_TERMINAL_ID",
+	"HC_TERMINAL_SOCKET",
+	"PI_HERDR_HANDOFF",
+	"TMUX_PANE",
+] as const;
+
+export type PaneAttachmentEnvKey = (typeof PANE_ATTACHMENT_ENV_KEYS)[number];
+
+/** Return a shallow copy of `env` with all pane-attachment keys deleted. */
+export function stripPaneAttachmentEnv(
+	env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+	const out: Record<string, string | undefined> = { ...env };
+	for (const key of PANE_ATTACHMENT_ENV_KEYS) delete out[key];
+	return out;
+}
+
+/** Return an env patch object that explicitly clears all pane-attachment keys. */
+export function clearedPaneAttachmentEnv(): Record<PaneAttachmentEnvKey, undefined> {
+	return {
+		HERDR_ENV: undefined,
+		HERDR_PANE_ID: undefined,
+		HERDR_TAB_ID: undefined,
+		HERDR_WORKSPACE_ID: undefined,
+		HERDR_SOCKET_PATH: undefined,
+		HERDR_CLIENT_SOCKET_PATH: undefined,
+		HC_TERMINAL_ID: undefined,
+		HC_TERMINAL_SOCKET: undefined,
+		PI_HERDR_HANDOFF: undefined,
+		TMUX_PANE: undefined,
+	};
+}
+
+/**
  * Delegate-owned environment variables. Caller patches may not replace or
  * remove these because they carry lineage, routing, or child-process control.
  */

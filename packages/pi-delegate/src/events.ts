@@ -1,9 +1,9 @@
 /**
  * Channel names pi-delegate uses on Pi's in-process event bus (`pi.events`).
  *
- * `pi.events` is a Node `EventEmitter` shared by the extensions loaded into one
- * Pi process. Nothing on it crosses a process boundary: RPC mode, pi-daemon and
- * session files do not carry these events. A host that wants delegate lifecycle
+ * The foreground session's `pi.events` bus receives events from every
+ * in-process worker. RPC and session files do not carry these bus events.
+ * A host that wants delegate lifecycle
  * in its own naming scheme should subscribe here and translate at its own
  * boundary, rather than asking pi-delegate to emit under the host's name.
  *
