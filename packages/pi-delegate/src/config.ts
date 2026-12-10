@@ -199,6 +199,14 @@ export interface DelegateConfig {
 	 */
 	maxLiveWorkers?: number;
 	/**
+	 * Extension selectors (package name, source, or resolved entrypoint path)
+	 * whose `write` and `edit` registrations a worker may use in place of Pi's
+	 * built-ins, including as the artifact writer and under readOnly. The
+	 * write-confinement hook still checks every call by tool name. Absent or
+	 * empty keeps built-in-only provenance.
+	 */
+	trustedWriterExtensions?: string[];
+	/**
 	 * Icon vocabulary for every delegate surface: the footer, the below-editor
 	 * widget, and the transcript overlay.
 	 *
@@ -1078,6 +1086,14 @@ export function loadConfig(agentDir: string = defaultAgentDir(), options: LoadCo
 			out.maxLiveWorkers = value;
 		} else {
 			warnConfig("[delegate] ignoring invalid maxLiveWorkers; expected a non-negative safe integer (0 is unlimited)");
+		}
+	}
+	if (obj.trustedWriterExtensions !== undefined) {
+		const value = obj.trustedWriterExtensions;
+		if (Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim().length > 0)) {
+			out.trustedWriterExtensions = [...new Set(value.map((entry: string) => entry.trim()))];
+		} else {
+			warnConfig("[delegate] ignoring invalid trustedWriterExtensions; expected an array of non-empty strings");
 		}
 	}
 	if (typeof obj.enforceWallClockBudget === "boolean") {

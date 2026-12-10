@@ -487,7 +487,8 @@ export function resolveRunToolSurface(
 	const delegateOptIn = shape === "orchestrate" || (shape === "direct" && agent.allowNestedDelegate === true);
 	// Built-in write/edit remain available for declared artifact work. The names
 	// stay denied to extension owners because confinement cannot prove that a
-	// replacement tool honors the built-in path contract.
+	// replacement tool honors the built-in path contract. Only a host declaration
+	// (`trustedWriterExtensions`) vouches for a replacement.
 	const deniedToolNames = overrides.readOnly === true ? ["write", "edit"] : [];
 	const selectableBuiltins = delegateOptIn
 		? builtins
@@ -784,7 +785,7 @@ export function resolveToolSurfaceAgainstInventory(
 /** Artifact writer capability that must survive requested and final live tool resolution. */
 export interface ArtifactWriterRequirement {
 	readonly artifactName: string;
-	/** Read-only confinement permits artifact creation only through built-in write. */
+	/** Read-only confinement permits artifact creation only through a built-in or host-trusted write. */
 	readonly readOnly: boolean;
 }
 

@@ -406,6 +406,7 @@ function installFinalWorkerToolFloor(
 	requestedToolNames?: readonly string[],
 	workerFabricRuntimePath?: string,
 	selectorScope?: Pick<PreparedWorkerToolScope, "extensionToolSelectors" | "selectorExtensionPaths">,
+	trustedWriterPaths: readonly string[] = [],
 ): () => void {
 	if (!enabled) return () => {};
 	// `streamFn` is re-declared by AgentCompatibilitySurface: its SDK type changed
@@ -440,6 +441,7 @@ function installFinalWorkerToolFloor(
 						fullCodeMode: process.env.PI_FABRIC_FULL_CODE_MODE !== "false" &&
 							!definitions.some((tool) => FABRIC_CORE_TOOL_NAMES.has(tool.name)),
 						hasRunner: session.extensionRunner !== undefined,
+						trustedWriterPaths,
 					},
 				);
 			}
@@ -502,9 +504,11 @@ function isPiDelegateSelectorAlias(selector: string): boolean {
 		PI_DELEGATE_NPM_SOURCES.some((npmSource) => hasPackageBoundary(npmSource));
 }
 
+/** `exact` admits only portable identity forms, never compatibility aliases. */
 function resolveExtensionMatches(
 	selector: string,
 	extensions: readonly Extension[],
+	exact = false,
 ): Extension[] {
 	const trimmed = selector.trim();
 	const wanted = trimmed.toLowerCase();
@@ -514,7 +518,9 @@ function resolveExtensionMatches(
 		// derived from that path resolves against the cwd and borrows the project's
 		// package, which would make that package's selectors ambiguous (#587).
 		// Match an inline factory only by its own path.
-		if (extension.path.startsWith("<inline:")) return extensionSelectorAliases(extension).has(wanted);
+		if (extension.path.startsWith("<inline:")) {
+			return exact ? extension.path === trimmed : extensionSelectorAliases(extension).has(wanted);
+		}
 		try {
 			const identity = getPortableExtensionIdentity(extension) ?? identifyLoadedExtension(extension);
 			// The convenience alias is trusted only after the loaded portable
@@ -529,7 +535,7 @@ function resolveExtensionMatches(
 		} catch {
 			return false;
 		}
-		return extensionSelectorAliases(extension).has(wanted);
+		return !exact && extensionSelectorAliases(extension).has(wanted);
 	});
 }
 
@@ -706,6 +712,8 @@ export function prepareWorkerToolScope(
 		 * worker never receives fabric_exec.
 		 */
 		requestFabricHostPolicy?: (policy: FabricHostPolicyV1, fabricResolvedPath: string) => boolean;
+		/** Host-declared extension selectors trusted to own `write` and `edit`. */
+		trustedWriterExtensions?: readonly string[];
 	} = {},
 ): PreparedWorkerToolScope {
 	const requestedSelectors = [...surface.extSelectors];
@@ -739,6 +747,11 @@ export function prepareWorkerToolScope(
 	const controlActionGrants = surface.actionGrants;
 	const fabricOwners = loadedFabricExtensions(extensions);
 	const workerFabricRuntimePath = fabricOwners.length === 1 ? fabricOwners[0]!.resolvedPath : undefined;
+	// An ambiguous selector vouches for no owner; the host names the entrypoint.
+	const trustedWriterPaths = (options.trustedWriterExtensions ?? []).flatMap((selector) => {
+		const matches = resolveExtensionMatches(selector, extensions, true);
+		return matches.length === 1 ? [matches[0]!.resolvedPath] : [];
+	});
 	const resolution = resolveWorkerToolScopeSelectorBindings(
 		requestedSelectors,
 		extensions,
@@ -827,7 +840,7 @@ export function prepareWorkerToolScope(
 					// or same-named extension registration. They become eligible only
 					// through the dynamic trusted-owner selector path below.
 					if (EXCLUDED_TOOL_NAMES.includes(name)) return false;
-					return requestedToolHasAuthoritativeSource(name, session.getAllTools(), deniedToolNames);
+					return requestedToolHasAuthoritativeSource(name, session.getAllTools(), deniedToolNames, trustedWriterPaths);
 				}
 				return session.getAllTools().some((tool) => tool.name === name);
 			});
@@ -909,6 +922,7 @@ export function prepareWorkerToolScope(
 					requestedToolNames,
 					workerFabricRuntimePath,
 					firstTurnSelectorScope(surface as ResolvedToolSurface, selectors, selectorExtensions),
+					trustedWriterPaths,
 				);
 				// A static allowlist still needs its ACTION grants bound: the
 				// allowlist can only grant or withhold the whole delegate_control
@@ -1006,7 +1020,7 @@ export function prepareWorkerToolScope(
 			if (EXCLUDED_TOOL_NAMES.includes(name)) continue;
 			if (
 				!availableTools ||
-				requestedToolHasAuthoritativeSource(name, availableTools, deniedToolNames)
+				requestedToolHasAuthoritativeSource(name, availableTools, deniedToolNames, trustedWriterPaths)
 			) names.push(name);
 		}
 		for (const [index, selector] of selectors.entries()) {
@@ -1067,6 +1081,7 @@ export function prepareWorkerToolScope(
 				requestedToolNames,
 				workerFabricRuntimePath,
 				firstTurnSelectorScope(surface as ResolvedToolSurface, selectors, selectorExtensions),
+				trustedWriterPaths,
 			);
 			const previousBeforeToolCall = (session.agent as {
 				beforeToolCall?: (input: unknown, signal?: AbortSignal) => Promise<unknown> | unknown;
@@ -1171,49 +1186,51 @@ export function assertWorkerToolSurfaceUsable(
 }
 
 /**
- * Assert that the final live surface retained a built-in writer supported by
- * the artifact producer's confinement mode. The live registry is authoritative
- * because extension registration can replace a built-in name after the
- * requested surface was checked.
+ * Assert that the final live surface retained a built-in or host-trusted writer
+ * supported by the artifact producer's confinement mode. The live registry is
+ * authoritative because extension registration can replace a built-in name
+ * after the requested surface was checked.
  */
 export function assertWorkerArtifactWriterRetained(
 	requirement: ArtifactWriterRequirement,
 	definitions: readonly { name: string }[],
 	tools: readonly ToolInfo[],
-	fabric: {
+	live: {
 		requestedToolNames?: readonly string[];
 		workerFabricRuntimePath?: string;
 		fullCodeMode?: boolean;
 		hasRunner?: boolean;
+		/** Resolved paths of extensions the host declared as trusted `write`/`edit` owners. */
+		trustedWriterPaths?: readonly string[];
 	} = {},
 ): void {
-	const retainedBuiltinWriter = artifactWriterToolNames(requirement).some((name) => {
+	const trustedWriter = (name: string): boolean => {
 		const writer = uniquelyRegisteredTool(tools, name);
-		const retained = definitions.some((tool) => tool.name === name);
-		const builtin = writer !== undefined &&
-			(writer.sourceInfo.source === "builtin" || writer.sourceInfo.path.startsWith("<builtin:"));
-		return builtin && retained;
-	});
-	if (retainedBuiltinWriter) return;
-	// Fabric full-code mode serves the builtin writer through fabric_exec. A
+		return writer !== undefined && isTrustedWriterTool(writer, live.trustedWriterPaths);
+	};
+	const retainedTrustedWriter = artifactWriterToolNames(requirement).some((name) =>
+		trustedWriter(name) && definitions.some((tool) => tool.name === name));
+	if (retainedTrustedWriter) return;
+	// Fabric full-code mode serves the builtin writer through fabric_exec; a
+	// trusted extension writer is accepted only as a declared native tool. A
 	// readOnly worker never has fabric_exec (#587), so only its native write
 	// can serve scratch and the artifact.
 	const fabricServesWriter = requirement.readOnly !== true &&
-		fabric.fullCodeMode === true && fabric.hasRunner === true &&
+		live.fullCodeMode === true && live.hasRunner === true &&
 		definitions.some((tool) => tool.name === FABRIC_EXEC_TOOL_NAME) &&
-		fabricExecAdmitted(fabric.requestedToolNames, tools, fabric.workerFabricRuntimePath) &&
+		fabricExecAdmitted(live.requestedToolNames, tools, live.workerFabricRuntimePath) &&
 		artifactWriterToolNames(requirement).some((name) => {
 			const writer = uniquelyRegisteredTool(tools, name);
-			return writer !== undefined && (writer.sourceInfo.source === "builtin" || writer.sourceInfo.path.startsWith("<builtin:"));
+			return writer !== undefined && isBuiltinTool(writer);
 		});
 	if (fabricServesWriter) return;
 	const capability = requirement.readOnly
-		? "the uniquely registered built-in write tool"
-		: "a uniquely registered built-in write or bash tool";
+		? "a uniquely registered built-in or trusted write tool"
+		: "a uniquely registered built-in write, built-in bash, or trusted write tool";
 	throw new Error(toolSelectorDiagnostic(
 		ToolSelectorDiagnosticCode.TOOL_UNDECLARED,
 		`Final live worker tool surface lost ${capability} required for artifact ${JSON.stringify(requirement.artifactName)}; ` +
-			"an extension-owned replacement or final binding filter removed the writer before the provider request.",
+			"an extension-owned replacement not declared in trustedWriterExtensions, or a final binding filter, removed the writer before the provider request.",
 	));
 }
 
@@ -1498,18 +1515,33 @@ function sourcePathMatchesOwner(sourceInfo: ToolInfo["sourceInfo"], ownerPath: s
 	return normalizeExtensionPath(sourceInfo.path) === normalizeExtensionPath(ownerPath);
 }
 
+function isBuiltinTool(tool: ToolInfo): boolean {
+	return tool.sourceInfo.source === "builtin" || tool.sourceInfo.path.startsWith("<builtin:");
+}
+
+/**
+ * Pi's built-in owner, or a host-declared writer extension for `write`/`edit`.
+ * Write confinement guards those calls by name, whoever registered them.
+ */
+function isTrustedWriterTool(tool: ToolInfo, trustedWriterPaths: readonly string[] = []): boolean {
+	return isBuiltinTool(tool) || ((tool.name === "write" || tool.name === "edit") &&
+		trustedWriterPaths.some((ownerPath) => sourcePathMatchesOwner(tool.sourceInfo, ownerPath)));
+}
+
 function requestedToolHasAuthoritativeSource(
 	toolName: string,
 	tools: readonly ToolInfo[],
 	deniedExtensionToolNames: ReadonlySet<string> = new Set(),
+	trustedWriterPaths: readonly string[] = [],
 ): boolean {
 	// Pi's active-tool registry is name-only. Most plain declarations authorize
 	// the final unique registration by name, including a configured extension
-	// replacement. Security-sensitive names can require Pi's built-in owner.
+	// replacement. Security-sensitive names require Pi's built-in owner, or for
+	// `write`/`edit` an extension the host declared as a trusted writer.
 	const tool = uniquelyRegisteredTool(tools, toolName);
 	if (!tool) return false;
 	if (!deniedExtensionToolNames.has(toolName)) return true;
-	return tool.sourceInfo.source === "builtin" || tool.sourceInfo.path.startsWith("<builtin:");
+	return isTrustedWriterTool(tool, trustedWriterPaths);
 }
 
 interface DetachedWorkerToolOwnerRecord {

@@ -204,7 +204,7 @@ import {
 import type { EffectiveEscalationPolicy } from "./escalation-policy.js";
 import type { EnvOverrides } from "./env-overrides.js";
 import { mergeEnvOverrides, withEnvOverrides } from "./env-overrides.js";
-import type { ResolvedEscalationConfig } from "./config.js";
+import { loadConfigReadOnly, type ResolvedEscalationConfig } from "./config.js";
 import { admitLeafWorker, installLiveWorkerSessionGate } from "./live-worker-admission.js";
 import type { LiveWorkerLease } from "./live-worker-cap.js";
 import {
@@ -1029,6 +1029,7 @@ export async function prepareWorkerSessionResources(
 		const { surface: effectiveSurface, toolScope } = bindWorkerToolScope(surface, loadedExtensions, {
 			workerGrantedToolNames: base.workerGrantedToolNames,
 			artifactWriterRequirement: base.artifactWriterRequirement,
+			trustedWriterExtensions: loadConfigReadOnly(base.agentDir).trustedWriterExtensions,
 			writeConfined: base.writeConfined ?? base.confinement !== undefined,
 			requestFabricHostPolicy: (policy, fabricResolvedPath) =>
 				requestFabricHostPolicy(eventBus, policy, fabricResolvedPath),
